@@ -17,7 +17,7 @@ public final class SprintKeys {
 	}
 
 	public static boolean active(Minecraft mc) {
-		return ENABLED && mc != null && (FORCE_TAKEOVER || isShiftSprint(mc));
+		return ModState.enabled && ENABLED && mc != null && (FORCE_TAKEOVER || isShiftSprint(mc));
 	}
 
 	/** 只有使用者自己把 sprint 綁到左/右 Shift 時才接管（FORCE 模式忽略）。 */

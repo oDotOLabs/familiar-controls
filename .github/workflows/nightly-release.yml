@@ -24,28 +24,50 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
-      - name: Set nightly version
-        id: nightly
+      # 沒新 commit 就跳過；workflow_dispatch 視為強制重建（例如 SNAPSHOT 依賴更新）
+      - name: Check for changes since last nightly
+        id: changes
+        env:
+          GH_TOKEN: ${{ secrets.LUICL_TOKEN || github.token }}
         run: |
-          VERSION="nightly-$(date -u +%Y%m%d)-${GITHUB_SHA::7}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          LAST=$(gh api "repos/${GITHUB_REPOSITORY}/commits/nightly" --jq '.sha' 2>/dev/null || true)
+          if [ -n "$LAST" ] && [ "$LAST" = "$GITHUB_SHA" ]; then
+            echo "No new commits since nightly ($LAST); skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build
+        if: steps.changes.outputs.skip != 'true'
         run: ./gradlew build
 
-      - name: Publish GitHub release
-        uses: Kira-NT/mc-publish@v3.3.2
-        with:
-          github-token: ${{ secrets.LUICL_TOKEN || github.token }}
-          github-tag: ${{ steps.nightly.outputs.version }}
-          github-prerelease: true
-          github-generate-changelog: false
-          name: Familiar Controls ${{ steps.nightly.outputs.version }}
-          version: ${{ steps.nightly.outputs.version }}
-          version-type: alpha
-          changelog: Automated nightly build of ${{ github.sha }}.
-          files: build/libs/!(*-@(dev|sources|javadoc)).jar
-          loaders: fabric
-          environment: client
-          game-versions: 26.2
-          java: '25'
+      - name: Publish rolling nightly
+        if: steps.changes.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.LUICL_TOKEN || github.token }}
+        run: |
+          JAR=$(find build/libs -maxdepth 1 -name '*.jar' \
+            ! -name '*-sources.jar' ! -name '*-javadoc.jar' ! -name '*-dev.jar' | head -n 1)
+          if [ -z "$JAR" ]; then
+            echo "No jar found in build/libs" >&2
+            exit 1
+          fi
+
+          # 單一 rolling release：先刪舊的 nightly（含 tag），並清掉以前累積的 nightly-* 建置
+          gh release delete nightly --yes --cleanup-tag || true
+          gh release list --limit 100 --json tagName \
+            -q '.[] | select(.tagName | startswith("nightly-")) | .tagName' |
+            while read -r tag; do
+              gh release delete "$tag" --yes --cleanup-tag || true
+            done
+
+          gh release create nightly "$JAR" \
+            --target main \
+            --prerelease \
+            --title "Nightly" \
+            --notes "Automated nightly build from main ($(git rev-parse --short HEAD))."
